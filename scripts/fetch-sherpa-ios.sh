@@ -39,9 +39,10 @@ python3 - "$SWIFT_DST" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text()
-t = t.replace("#if SWIFT_PACKAGE\n\nimport SherpaOnnxC\n\n#endif", "import SherpaOnnxC")
+import re
+t = re.sub(r"#if SWIFT_PACKAGE\s*import SherpaOnnxC\s*#endif", "import SherpaOnnxC", t)
 p.write_text(t)
-assert "import SherpaOnnxC" in p.read_text()
+assert "import SherpaOnnxC" in p.read_text() and "SWIFT_PACKAGE" not in p.read_text()
 print("SherpaOnnx.swift ready:", p.stat().st_size, "bytes")
 PY
 echo "fetch-sherpa-ios: done"
