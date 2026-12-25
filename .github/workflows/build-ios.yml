@@ -1,9 +1,12 @@
-name: Build iOS (unsigned)
+name: Build iOS (unsigned + IPA)
 
 on:
   push:
     branches: [main, master]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -24,6 +27,9 @@ jobs:
       - name: Fetch Zad www assets from Android APK release
         run: node scripts/fetch-zad-assets.mjs
 
+      - name: Fetch sherpa-onnx iOS xcframework (tasmee)
+        run: bash scripts/fetch-sherpa-ios.sh
+
       - name: Generate iOS project if missing
         run: |
           if [ ! -d ios ]; then npx cap add ios; fi
@@ -37,3 +43,42 @@ jobs:
             -configuration Debug -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' \
             CODE_SIGNING_ALLOWED=NO build
+
+      - name: Build unsigned (device) for AltStore IPA
+        run: |
+          cd ios/App
+          xcodebuild -workspace App.xcworkspace -scheme App \
+            -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" build
+
+      - name: Package Zad.ipa
+        run: |
+          APP=$(find "$RUNNER_TEMP/DerivedData/Build/Products" -name 'App.app' -path '*Release-iphoneos*' | head -1)
+          echo "App bundle: $APP"
+          test -n "$APP"
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/Payload/"
+          cd "$RUNNER_TEMP"
+          zip -qry "$GITHUB_WORKSPACE/Zad.ipa" Payload
+          ls -lh "$GITHUB_WORKSPACE/Zad.ipa"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Zad-ipa
+          path: Zad.ipa
+
+      - name: Publish GitHub Release (AltStore download)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: zad-ios-latest
+          name: Zad iOS (AltStore IPA)
+          body: |
+            Unsigned Zad.ipa for AltStore/SideStore sideload testing.
+            AltStore re-signs it with your Apple ID; it stops after 7 days
+            and must be refreshed. TestFlight/App Store need an Apple
+            Developer account ($99/year) and signed builds.
+          files: Zad.ipa
