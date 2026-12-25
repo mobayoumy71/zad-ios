@@ -20,6 +20,17 @@ if [ ! -d "$DEST/sherpa-onnx.xcframework" ]; then
 fi
 find "$DEST" -maxdepth 2 -name '*.xcframework' -print
 
+# sherpa-onnx static xcframework does NOT bundle onnxruntime; link it
+# separately (version pinned by sherpa-onnx v2.0.4 Package.swift).
+ORT_VERSION="${ONNXRUNTIME_VERSION:-1.28.2}"
+if [ ! -d "$DEST/onnxruntime.xcframework" ]; then
+  ORT_URL="https://github.com/csukuangfj/onnxruntime-libs/releases/download/v${ORT_VERSION}/onnxruntime-ios-static-xcframework-${ORT_VERSION}.xcframework.zip"
+  echo "Downloading $ORT_URL"
+  curl -fL "$ORT_URL" -o /tmp/onnxruntime-ios.zip
+  unzip -o -q /tmp/onnxruntime-ios.zip -d "$DEST"
+fi
+find "$DEST" -maxdepth 2 -name '*.xcframework' -print
+
 # Official Swift API wrapper (same tag). It guards `import SherpaOnnxC`
 # behind SWIFT_PACKAGE; we link the xcframework directly, so unguard it.
 SWIFT_DST="ios-plugin/ZadTasmeePlugin/SherpaOnnx.swift"

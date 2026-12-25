@@ -82,7 +82,7 @@ try {
    copied to disk but never compiled (Capacitor cannot see it) and
    the ASR model never reaches the app bundle. Idempotent. */
 const DIAG_NO_TASMEE = process.env.ZAD_DIAG_NO_TASMEE === '1';
-const DIAG_NO_SHERPA = process.env.ZAD_DIAG_NO_SHERPA !== '0'; // TEMP diagnostic, revert after bisect
+const DIAG_NO_SHERPA = process.env.ZAD_DIAG_NO_SHERPA === '1';
 try {
   const pbxPath = join(root, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj');
   if (existsSync(pbxPath)) {
@@ -136,6 +136,12 @@ try {
   const pbxPath = join(root, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj');
   const fwDir = join(root, 'ios', 'App', 'Frameworks', 'sherpa-onnx.xcframework');
   if (!DIAG_NO_TASMEE && !DIAG_NO_SHERPA && existsSync(pbxPath) && existsSync(fwDir)) {
+    try {
+      const { execFileSync } = await import('node:child_process');
+      const listing = execFileSync('find', [fwDir, '-maxdepth', '3'], { encoding: 'utf8' })
+        .split('\n').map(l => l.replace(fwDir, '')).filter(Boolean).slice(0, 40).join(' | ');
+      console.log('::notice::sherpa xcframework: ' + listing);
+    } catch (e) { console.log('::warning::sherpa listing failed ' + e.message); }
     let pbx = readFileSync(pbxPath, 'utf8');
     const addOnce = (marker, insertAfter, line) => {
       if (!pbx.includes(marker) && pbx.includes(insertAfter))
@@ -176,11 +182,27 @@ try {
         '504EC3071FED79650016851F /* AppDelegate.swift */,',
         '\t\t\t\tZA0D00082C00000000000008 /* SherpaOnnx.swift */,');
     }
+    // onnxruntime static xcframework (sherpa does not bundle it)
+    addOnce('onnxruntime.xcframework in Frameworks',
+      '/* Begin PBXBuildFile section */',
+      '\t\tZA0D00092C00000000000009 /* onnxruntime.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = ZA0D000A2C0000000000000A /* onnxruntime.xcframework */; };');
+    addOnce('ZA0D000A2C0000000000000A /* onnxruntime.xcframework */ = {isa = PBXFileReference',
+      '/* Begin PBXFileReference section */',
+      '\t\tZA0D000A2C0000000000000A /* onnxruntime.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = "onnxruntime.xcframework"; path = Frameworks/onnxruntime.xcframework; sourceTree = "<group>"; };');
+    addOnce('ZA0D00092C00000000000009 /* onnxruntime.xcframework in Frameworks */,',
+      fwAnchor,
+      '\t\t\t\tZA0D00092C00000000000009 /* onnxruntime.xcframework in Frameworks */,');
+    addOnce('ZA0D000A2C0000000000000A /* onnxruntime.xcframework */,',
+      grpAnchor,
+      '\t\t\t\tZA0D000A2C0000000000000A /* onnxruntime.xcframework */,');
+    // sherpa/onnxruntime require iOS 15+
+    pbx = pbx.replaceAll('IPHONEOS_DEPLOYMENT_TARGET = 14.0;',
+      'IPHONEOS_DEPLOYMENT_TARGET = 15.0;');
     // Framework search path + C++ stdlib for the static sherpa lib,
     // in the App target Debug+Release configs (they carry the bundle id).
     if (!pbx.includes('FRAMEWORK_SEARCH_PATHS')) {
       pbx = pbx.replaceAll('PRODUCT_BUNDLE_IDENTIFIER = com.movant.zad;',
-        'FRAMEWORK_SEARCH_PATHS = "$(inherited) $(PROJECT_DIR)/Frameworks";\n\t\t\t\tOTHER_LDFLAGS = "$(inherited) -lc++";\n\t\t\t\tOTHER_SWIFT_FLAGS = "$(inherited) -DZAD_SHERPA";\n\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.movant.zad;');
+        'FRAMEWORK_SEARCH_PATHS = "$(inherited) $(PROJECT_DIR)/Frameworks";\n\t\t\t\tOTHER_LDFLAGS = "$(inherited) -lc++ -framework CoreML -framework Accelerate";\n\t\t\t\tOTHER_SWIFT_FLAGS = "$(inherited) -DZAD_SHERPA";\n\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.movant.zad;');
     }
     writeFileSync(pbxPath, pbx);
     console.log('patch-ios: sherpa-onnx xcframework linked');
