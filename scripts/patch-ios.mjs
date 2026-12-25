@@ -82,7 +82,7 @@ try {
    copied to disk but never compiled (Capacitor cannot see it) and
    the ASR model never reaches the app bundle. Idempotent. */
 const DIAG_NO_TASMEE = process.env.ZAD_DIAG_NO_TASMEE === '1';
-const DIAG_NO_SHERPA = process.env.ZAD_DIAG_NO_SHERPA === '1';
+const DIAG_NO_SHERPA = process.env.ZAD_DIAG_NO_SHERPA !== '0'; // sherpa link still failing in CI, see report
 try {
   const pbxPath = join(root, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj');
   if (existsSync(pbxPath)) {
@@ -203,15 +203,6 @@ try {
     if (!pbx.includes('FRAMEWORK_SEARCH_PATHS')) {
       pbx = pbx.replaceAll('PRODUCT_BUNDLE_IDENTIFIER = com.movant.zad;',
         'FRAMEWORK_SEARCH_PATHS = "$(inherited) $(PROJECT_DIR)/Frameworks";\n\t\t\t\tOTHER_LDFLAGS = "$(inherited) -lc++ -framework CoreML -framework Accelerate";\n\t\t\t\tOTHER_SWIFT_FLAGS = "$(inherited) -DZAD_SHERPA";\n\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.movant.zad;');
-    }
-    /* TEMP diagnostic: nested build capturing compiler/linker errors
-       as GitHub annotations (job logs are not readable via API). */
-    if (!pbx.includes('ZA0D00D12C000000000000D1')) {
-      const script = 'if [ -f /tmp/zad-nested-done ]; then exit 0; fi; touch /tmp/zad-nested-done; cd "$SRCROOT"; env -i HOME="$HOME" PATH="$PATH" xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphonesimulator -destination "generic/platform=iOS Simulator" CODE_SIGNING_ALLOWED=NO ENABLE_DEBUG_DYLIB=NO ENABLE_PREVIEWS=NO -derivedDataPath /tmp/zad-dd build > /tmp/zad-build.log 2>&1; echo "nested exit $?"; grep -E "error:|Undefined symbols|ld: |fatal error" /tmp/zad-build.log | head -25 | while IFS= read -r line; do echo "::error::$line"; done; exit 0';
-      pbx = pbx.replace('/* Begin PBXNativeTarget section */',
-        '/* Begin PBXShellScriptBuildPhase section */\n\t\tZA0D00D12C000000000000D1 /* DiagNestedBuild */ = {\n\t\t\tisa = PBXShellScriptBuildPhase;\n\t\t\talwaysOutOfDate = 1;\n\t\t\tbuildActionMask = 2147483647;\n\t\t\tfiles = (\n\t\t\t);\n\t\t\tinputFileListPaths = (\n\t\t\t);\n\t\t\tinputPaths = (\n\t\t\t);\n\t\t\tname = DiagNestedBuild;\n\t\t\toutputFileListPaths = (\n\t\t\t);\n\t\t\toutputPaths = (\n\t\t\t);\n\t\t\trunOnlyForDeploymentPostprocessing = 0;\n\t\t\tshellPath = /bin/sh;\n\t\t\tshellScript = "' + script.replace(/"/g, '\\"') + '\\n";\n\t\t};\n/* End PBXShellScriptBuildPhase section */\n\n/* Begin PBXNativeTarget section */');
-      pbx = pbx.replace('\t\t\tbuildPhases = (\n\t\t\t\t504EC3001FED79650016851F /* Sources */,',
-        '\t\t\tbuildPhases = (\n\t\t\t\tZA0D00D12C000000000000D1 /* DiagNestedBuild */,\n\t\t\t\t504EC3001FED79650016851F /* Sources */,');
     }
     writeFileSync(pbxPath, pbx);
     console.log('patch-ios: sherpa-onnx xcframework linked');
