@@ -81,15 +81,22 @@ try {
    quran_asr model folder to Resources. Without this the plugin is
    copied to disk but never compiled (Capacitor cannot see it) and
    the ASR model never reaches the app bundle. Idempotent. */
+const DIAG_NO_TASMEE = process.env.ZAD_DIAG_NO_TASMEE !== '0'; // TEMP diagnostic, revert after bisect
 try {
   const pbxPath = join(root, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj');
   if (existsSync(pbxPath)) {
     let pbx = readFileSync(pbxPath, 'utf8');
+    if (DIAG_NO_TASMEE) {
+      pbx = pbx.split('\n').filter(l =>
+        !/ZA0D000[125678]2C/.test(l)).join('\n');
+      console.log('::warning::DIAG build without tasmee plugin/sherpa compile');
+    }
     const addOnce = (marker, insertAfter, line) => {
       if (!pbx.includes(marker) && pbx.includes(insertAfter))
         pbx = pbx.replace(insertAfter, insertAfter + '\n' + line);
     };
     // ZadTasmeePlugin.swift (Sources)
+    if (!DIAG_NO_TASMEE) {
     addOnce('ZadTasmeePlugin.swift in Sources',
       '/* Begin PBXBuildFile section */',
       '\t\tZA0D00012C00000000000001 /* ZadTasmeePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = ZA0D00022C00000000000002 /* ZadTasmeePlugin.swift */; };');
@@ -102,6 +109,7 @@ try {
     addOnce('ZA0D00022C00000000000002 /* ZadTasmeePlugin.swift */,',
       '504EC3071FED79650016851F /* AppDelegate.swift */,',
       '\t\t\t\tZA0D00022C00000000000002 /* ZadTasmeePlugin.swift */,');
+    }
     // quran_asr folder (Resources)
     addOnce('quran_asr in Resources',
       '/* Begin PBXBuildFile section */',
@@ -126,7 +134,7 @@ try {
 try {
   const pbxPath = join(root, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj');
   const fwDir = join(root, 'ios', 'App', 'Frameworks', 'sherpa-onnx.xcframework');
-  if (existsSync(pbxPath) && existsSync(fwDir)) {
+  if (!DIAG_NO_TASMEE && existsSync(pbxPath) && existsSync(fwDir)) {
     let pbx = readFileSync(pbxPath, 'utf8');
     const addOnce = (marker, insertAfter, line) => {
       if (!pbx.includes(marker) && pbx.includes(insertAfter))
