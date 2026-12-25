@@ -44,5 +44,10 @@ if (!html.includes('ios-bridge.js')) {
 }
 let app = readFileSync(join(root, 'www', 'js', 'app.js'), 'utf8');
 app = app.replaceAll('https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev', WORKER);
+/* App Store build: no donate/external-payment section (same strip as
+   the Google Play build). Flip PLAY_BUILD and remove the donate code. */
+app = app.replace('const PLAY_BUILD = false;', 'const PLAY_BUILD = true;');
+app = app.replace(/\/\/ PLAY-STRIP-START[\s\S]*?\/\/ PLAY-STRIP-END[^\n]*/,
+  'function openDonate(){} // stripped in store build');
 writeFileSync(join(root, 'www', 'js', 'app.js'), app);
 console.log('fetch-zad-assets: www ready, worker =', WORKER);
