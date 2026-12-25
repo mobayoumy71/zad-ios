@@ -221,29 +221,3 @@ if (process.env.ZAD_WIDGET === '1') {
   } catch (e) { console.log('patch-ios: widget step failed', e.message); }
 }
 
-/* Diagnostic nested build: surface xcodebuild errors as GitHub
-   annotations (Actions logs are not readable without admin).
-   Runs once per CI job (marker file), never fails this script. */
-try {
-  const { execFileSync, spawnSync } = await import('node:child_process');
-  const marker = '/tmp/zad-nested-diag-done';
-  if (process.platform === 'darwin' && !DIAG_NO_SHERPA && !existsSync(marker)) {
-    writeFileSync(marker, '1');
-    console.log('patch-ios: nested diagnostic build starting');
-    const r = spawnSync('xcodebuild', [
-      '-workspace', join(root, 'ios', 'App', 'App.xcworkspace'),
-      '-scheme', 'App', '-configuration', 'Debug',
-      '-sdk', 'iphonesimulator',
-      '-destination', 'generic/platform=iOS Simulator',
-      '-derivedDataPath', '/tmp/zad-dd-diag',
-      'CODE_SIGNING_ALLOWED=NO', 'ENABLE_DEBUG_DYLIB=NO', 'build',
-    ], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 20 * 60 * 1000 });
-    const out = (r.stdout || '') + (r.stderr || '');
-    console.log('::notice::nested diag build exit=' + r.status);
-    const errs = out.split('\n').filter(l =>
-      /error:|Undefined symbols|ld: |Multiple commands produce/.test(l)).slice(0, 30);
-    for (const e of errs)
-      console.log('::error::' + e.replace(/%/g, '%25').slice(0, 900));
-    if (r.status === 0) console.log('::notice::nested diag build SUCCEEDED (sherpa linked)');
-  }
-} catch (e) { console.log('patch-ios: nested diag skipped', e.message); }
