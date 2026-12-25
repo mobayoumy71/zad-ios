@@ -1,6 +1,8 @@
 /* Zad iOS bridge: implements the Android ZadNative / ZadTasmee JS interfaces
    on top of Capacitor plugins + web APIs, so www/js/app.js runs unchanged.
-   Loaded after prayer.js, before app.js. */
+   Loaded after prayer.js, before app.js.
+   Audited against Android MainActivity.Bridge (29 methods) +
+   ZadTasmeeBridge (3 methods) on 2026-12-25. */
 (function(){
 'use strict';
 var Cap = window.Capacitor || null;
@@ -12,55 +14,96 @@ function call(name, method, args){
   return pl[method](args || {});
 }
 function fire(fn){ try{ if(window[fn]) window[fn].apply(null, [].slice.call(arguments,1)); }catch(e){} }
+/* Cold-start delivery: Android retries deep-link / notification routes
+   until the page defines its handler; do the same here. */
+function fireWhenReady(fn){
+  var args = [].slice.call(arguments,1), tries = 0;
+  (function attempt(){
+    if(window[fn]){ try{ window[fn].apply(null,args); }catch(e){} return; }
+    if(tries++ < 24) setTimeout(attempt, 500);
+  })();
+}
 
 /* ---------- Audio queue (listening / mushaf playback) ---------- */
 var audio = null, queue = null, qIndex = 0, ayahLeft = 1, rangeLeft = 1, pauseTimer = null;
-function playbackState(){
+function playbackState(event){
   var it = queue && queue.items[qIndex];
-  return JSON.stringify({active:!!queue, playing:!!(audio && !audio.paused),
+  var st = {active:!!queue, playing:!!(audio && !audio.paused && queue),
     surah: it?it.surah:0, ayah: it?it.ayah:0, index:qIndex,
-    total: queue?queue.items.length:0, title: queue?queue.title:'',
-    label: it?it.label:''});
+    total: queue?queue.items.length:0, title: queue?(queue.title||'زاد Zad'):'',
+    label: it?(it.label||''):'',
+    repeatAyah: queue?(queue.repeatAyah||1):1,
+    repeatRange: queue?(queue.repeatRange||1):1,
+    ayahLeft: ayahLeft, rangeLeft: rangeLeft};
+  if(event) st.event = event;
+  return JSON.stringify(st);
 }
-function emitState(){ fire('onPlaybackState', playbackState()); }
+function emitState(event){
+  fire('onPlaybackState', playbackState(event));
+  if('mediaSession' in navigator){
+    try{ navigator.mediaSession.playbackState =
+      (queue && audio && !audio.paused) ? 'playing' : (queue ? 'paused' : 'none'); }catch(e){}
+  }
+}
 function playCurrent(){
   if(!queue) return;
   var it = queue.items[qIndex];
   if(!it){ stopPlayback(); return; }
   if(!audio) audio = new Audio();
+  if(pauseTimer){ clearTimeout(pauseTimer); pauseTimer = null; }
   audio.src = it.url;
   audio.onended = function(){
-    if(ayahLeft > 1){ ayahLeft--; return delayed(playCurrent); }
-    if(qIndex < queue.items.length - 1){ qIndex++; ayahLeft = queue.repeatAyah||1; return delayed(playCurrent); }
-    if(rangeLeft > 1){ rangeLeft--; qIndex = 0; ayahLeft = queue.repeatAyah||1; return delayed(playCurrent); }
-    stopPlayback();
+    var advance = function(){
+      if(!queue) return;
+      if(ayahLeft > 1){ ayahLeft--; return playCurrent(); }
+      if(qIndex < queue.items.length - 1){ qIndex++; ayahLeft = queue.repeatAyah||1; return playCurrent(); }
+      if(rangeLeft > 1){ rangeLeft--; qIndex = 0; ayahLeft = queue.repeatAyah||1; return playCurrent(); }
+      stopPlayback(); emitState('finished');
+    };
+    var s = queue && queue.pauseSec ? queue.pauseSec*1000 : 0;
+    if(s) pauseTimer = setTimeout(advance, s); else advance();
   };
-  audio.onerror = function(){ /* skip broken ayah audio */ 
-    if(qIndex < queue.items.length - 1){ qIndex++; playCurrent(); } else stopPlayback(); };
+  audio.onerror = function(){
+    emitState('error');
+    /* Skip a broken ayah file, unless it is the only/last item (Android parity). */
+    if(queue && queue.items.length > 1 && qIndex < queue.items.length - 1){
+      qIndex++; ayahLeft = queue.repeatAyah||1; playCurrent();
+    } else stopPlayback();
+  };
   if('mediaSession' in navigator){
-    try{ navigator.mediaSession.metadata = new MediaMetadata({title: it.label||queue.title||'Zad', artist:'زاد Zad'});
+    try{ navigator.mediaSession.metadata = new MediaMetadata({
+        title: it.label||(it.surah+':'+it.ayah), artist: queue.title||'زاد Zad', album:'زاد Zad'});
       navigator.mediaSession.setActionHandler('play', resumePlayback);
       navigator.mediaSession.setActionHandler('pause', pausePlayback);
       navigator.mediaSession.setActionHandler('nexttrack', nextPlayback);
       navigator.mediaSession.setActionHandler('previoustrack', prevPlayback);
+      navigator.mediaSession.setActionHandler('stop', stopPlayback);
     }catch(e){}
   }
-  audio.play().then(emitState).catch(emitState);
-  emitState();
+  emitState(); /* optimistic: UI shows pause while buffering, like Android */
+  audio.play().then(function(){ emitState(); }).catch(function(){ emitState(); });
 }
-function delayed(fn){ var s = queue && queue.pauseSec ? queue.pauseSec*1000 : 0;
-  if(s){ pauseTimer = setTimeout(fn, s); } else fn(); }
 function playQueue(json){
   try{ queue = JSON.parse(json); }catch(e){ return; }
-  qIndex = queue.index || 0; ayahLeft = queue.repeatAyah || 1; rangeLeft = queue.repeatRange || 1;
+  if(!queue.items || !queue.items.length){ queue = null; emitState(); return; }
+  qIndex = Math.min(Math.max(0, queue.index||0), queue.items.length-1);
+  ayahLeft = queue.repeatAyah || 1; rangeLeft = queue.repeatRange || 1;
   playCurrent();
 }
-function pausePlayback(){ if(audio) audio.pause(); emitState(); }
-function resumePlayback(){ if(audio) audio.play().catch(function(){}); emitState(); }
+function pausePlayback(){
+  if(pauseTimer){ clearTimeout(pauseTimer); pauseTimer = null; }
+  if(audio) audio.pause();
+  emitState();
+}
+function resumePlayback(){ if(queue && audio) audio.play().catch(function(){}); emitState(); }
 function nextPlayback(){ if(queue && qIndex < queue.items.length-1){ qIndex++; ayahLeft = queue.repeatAyah||1; playCurrent(); } }
 function prevPlayback(){ if(queue && qIndex > 0){ qIndex--; ayahLeft = queue.repeatAyah||1; playCurrent(); } }
-function stopPlayback(){ queue = null; if(pauseTimer) clearTimeout(pauseTimer);
-  if(audio){ audio.pause(); audio.removeAttribute('src'); } emitState(); }
+function stopPlayback(){
+  queue = null;
+  if(pauseTimer){ clearTimeout(pauseTimer); pauseTimer = null; }
+  if(audio){ audio.pause(); audio.removeAttribute('src'); }
+  emitState();
+}
 
 /* ---------- Local notifications (adhan / adhkar / wird / hadith) ---------- */
 var notifGranted = false;
@@ -76,18 +119,27 @@ function atTime(dayOffset, hhmm){
   d.setHours(parseInt(p[0],10)||0, parseInt(p[1],10)||0, 0, 0);
   return d;
 }
+function fmtHrs(h){
+  var hh = Math.floor(h) % 24, mm = Math.round((h%1)*60);
+  if(mm === 60){ mm = 0; hh = (hh+1)%24; }
+  return (hh<10?'0':'')+hh+':'+(mm<10?'0':'')+mm;
+}
 function scheduleReminders(json){
   var cfg; try{ cfg = JSON.parse(json); }catch(e){ return; }
+  try{ localStorage.setItem('zad-reminders-config', json); }catch(e){}
   var LN = plugin('LocalNotifications'); if(!LN) return;
   LN.getPending().then(function(pend){
-    var ids = (pend.notifications||[]).map(function(n){ return {id:n.id}; });
+    /* Keep the 1-minute test notification (id 1999), like Android. */
+    var ids = (pend.notifications||[])
+      .filter(function(n){ return n.id !== 1999; })
+      .map(function(n){ return {id:n.id}; });
     return ids.length ? LN.cancel({notifications:ids}) : null;
   }).then(function(){
     var list = [], id = 1000, now = Date.now();
     function add(title, body, date, route){
       if(date.getTime() <= now + 5000) return;
-      list.push({id:id++, title:title||'زاد Zad', body:body||'',
-        schedule:{at:date, allowWhileIdle:true}, extra:{route:route||'home'}});
+      list.push({id:id++, title:title||'زاد Zad', body:body||'', sound:'default',
+        schedule:{at:date}, extra:{route:route||'home'}});
     }
     var day, d;
     if(cfg.adhkar && cfg.adhkar.enabled){
@@ -100,13 +152,24 @@ function scheduleReminders(json){
       for(day=0; day<14; day++) add(cfg.wird.title, cfg.wird.body, atTime(day, cfg.wird.time), 'wird');
     }
     if(cfg.hadith && cfg.hadith.enabled && cfg.hadith.items && cfg.hadith.items.length){
+      /* Android parity: one rolling alarm; opening the app must not
+         postpone it, and the item index advances per fire, not per
+         reschedule. Persist next-fire + index and derive the window. */
       var step = Math.max(1, cfg.hadith.intervalHours||6) * 3600e3;
-      var startIdx = parseInt(localStorage.getItem('zad-hadith-idx')||'0',10) || 0;
-      for(var i=0;i<24;i++){
-        var item = cfg.hadith.items[(startIdx+i) % cfg.hadith.items.length];
-        add(item.title, item.body, new Date(now + step*(i+1)), item.route||'home');
+      var nextAt = parseInt(localStorage.getItem('zad-hadith-next-at')||'0',10) || 0;
+      var idx = parseInt(localStorage.getItem('zad-hadith-idx')||'0',10) || 0;
+      if(nextAt <= now || nextAt > now + step + 3600e3){
+        if(nextAt > 0 && nextAt <= now){
+          var missed = Math.floor((now - nextAt)/step) + 1;
+          idx += missed; nextAt += missed*step;
+        } else nextAt = now + step;
+        localStorage.setItem('zad-hadith-next-at', String(nextAt));
+        localStorage.setItem('zad-hadith-idx', String(idx));
       }
-      localStorage.setItem('zad-hadith-idx', String(startIdx+1));
+      for(var i=0;i<12;i++){
+        var item = cfg.hadith.items[(idx+i) % cfg.hadith.items.length];
+        add(item.title, item.body, new Date(nextAt + step*i), item.route||'hadith');
+      }
     }
     if(cfg.prayer && cfg.prayer.enabled && cfg.prayer.lat != null &&
        typeof computePrayerTimes === 'function'){
@@ -118,14 +181,19 @@ function scheduleReminders(json){
                                        cfg.prayer.method, cfg.prayer.asr);
         keys.forEach(function(k, ki){
           var h = times[k]; if(h == null || isNaN(h)) return;
-          var when = new Date(d); when.setHours(Math.floor(h), Math.round((h%1)*60), 0, 0);
+          var when = new Date(d);
+          when.setHours(Math.floor(h), Math.round((h%1)*60), 0, 0);
           var name = (cfg.prayer.names && cfg.prayer.names[ki]) || k;
-          var body = String(cfg.prayer.bodyTemplate||'{prayer}').replace('{prayer}', name);
+          /* Android body: "<bodyTemplate> <name> · HH:MM" */
+          var body = String(cfg.prayer.bodyTemplate||'') + ' ' + name + ' · ' + fmtHrs(h);
           add('🕌 ' + name, body, when, 'prayer');
         });
       }
     }
-    /* iOS caps pending local notifications at 64 — keep the soonest. */
+    /* iOS caps pending local notifications at 64 — keep the soonest 60.
+       The window rolls forward on every app resume (see below), so
+       coverage is ~7-14 days depending on enabled reminder types;
+       Android rolls on each fire/boot instead. */
     list.sort(function(a,b){ return a.schedule.at - b.schedule.at; });
     list = list.slice(0, 60);
     if(list.length) return LN.schedule({notifications:list});
@@ -134,17 +202,21 @@ function scheduleReminders(json){
 function testNotification(title, body, delayMs){
   var LN = plugin('LocalNotifications'); if(!LN) return;
   LN.schedule({notifications:[{id:1999, title:title||'زاد Zad', body:body||'',
-    schedule:{at:new Date(Date.now()+(delayMs||1500)), allowWhileIdle:true},
+    sound:'default',
+    schedule:{at:new Date(Date.now()+(delayMs||1500))},
     extra:{route:'settings'}}]}).catch(function(){});
 }
 
 /* ---------- Compass ---------- */
 var compassHandler = null;
 function startCompass(){
+  if(compassHandler) return;
   var attach = function(){
+    if(compassHandler) return;
     compassHandler = function(e){
       var az = null;
-      if(typeof e.webkitCompassHeading === 'number') az = e.webkitCompassHeading;
+      if(typeof e.webkitCompassHeading === 'number' && e.webkitCompassHeading >= 0)
+        az = e.webkitCompassHeading;
       else if(e.alpha != null) az = 360 - e.alpha;
       if(az != null) fire('onCompass', az);
     };
@@ -156,33 +228,90 @@ function startCompass(){
 }
 function stopCompass(){ if(compassHandler) window.removeEventListener('deviceorientation', compassHandler, true); compassHandler = null; }
 
-/* ---------- Machine translation (same free endpoints as Android) ---------- */
+/* ---------- Machine translation (same free providers as Android) ---------- */
 function translate(id, text, source, target){
   var done = function(out){ fire('onZadTranslate', id, out || null); };
   if(!text || !String(text).trim()) return done(null);
-  var q = encodeURIComponent(String(text).slice(0, 4500));
-  var urls = [
-    'https://translate.googleapis.com/translate_a/single?client=gtx&sl='+source+'&tl='+target+'&dt=t&q='+q,
-    'https://api.mymemory.translated.net/get?q='+q+'&langpair='+source+'|'+target
-  ];
+  text = String(text);
+  function timed(url, opts){
+    var ctl = ('AbortController' in window) ? new AbortController() : null;
+    var timer = ctl ? setTimeout(function(){ ctl.abort(); }, 9000) : null;
+    var o = opts || {}; if(ctl) o.signal = ctl.signal;
+    return fetch(url, o).then(function(r){
+      if(timer) clearTimeout(timer);
+      if(!r.ok) throw new Error('http '+r.status);
+      return r.json();
+    });
+  }
+  function google(client, path){
+    return function(){
+      return timed('https://translate.googleapis.com/translate_a/'+path+
+        '?client='+client+'&sl='+source+'&tl='+target+'&dt=t',
+        {method:'POST',
+         headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},
+         body:'q='+encodeURIComponent(text)}).then(function(j){
+        if(Array.isArray(j) && Array.isArray(j[0]))
+          return j[0].map(function(s){ return (s && s[0]) || ''; }).join('');
+        return null;
+      });
+    };
+  }
+  var attempts = [google('gtx','single'), google('at','t')];
+  if(new Blob([text]).size <= 480){
+    attempts.push(function(){
+      return timed('https://api.mymemory.translated.net/get?q='+
+        encodeURIComponent(text)+'&langpair='+source+'|'+target).then(function(j){
+        var out = j && j.responseData && j.responseData.translatedText;
+        return (out && !/MYMEMORY WARNING|INVALID/.test(out)) ? out : null;
+      });
+    });
+  }
+  ['lingva.thedaviddelta.com','translate.plausibility.cloud'].forEach(function(host){
+    attempts.push(function(){
+      return timed('https://'+host+'/api/v1/'+source+'/'+target+'/'+
+        encodeURIComponent(text)).then(function(j){ return (j && j.translation) || null; });
+    });
+  });
   (function attempt(i){
-    if(i >= urls.length) return done(null);
-    fetch(urls[i]).then(function(r){ return r.json(); }).then(function(j){
-      var out = null;
-      if(Array.isArray(j) && Array.isArray(j[0])) out = j[0].map(function(s){ return s && s[0]; }).join('');
-      else if(j && j.responseData) out = j.responseData.translatedText;
-      if(out && out.trim() && out.trim() !== String(text).trim()) done(out); else attempt(i+1);
+    if(i >= attempts.length) return done(null);
+    attempts[i]().then(function(out){
+      if(out && out.trim() && out.trim() !== text.trim()) done(out); else attempt(i+1);
     }).catch(function(){ attempt(i+1); });
   })(0);
+}
+
+/* ---------- Native helpers via ZadTasmee plugin (compiled in app target) ---------- */
+function nativePlugin(method, args){
+  var pl = plugin('ZadTasmee');
+  if(pl && pl[method]) return pl[method](args || {});
+  return Promise.reject(new Error('ZadTasmee unavailable'));
+}
+function openAppSettings(){
+  nativePlugin('openAppSettings').catch(function(){});
 }
 
 /* ---------- ZadNative ---------- */
 window.ZadNative = {
   speechDiagnostics: function(){
-    return 'engine=sherpa-quran-asr-tiny platform=ios modelReady=' +
-      !!(plugin('ZadTasmee')) + ' bridge=capacitor';
+    return 'engine=sherpa-quran-asr-tiny platform=ios plugin=' +
+      (plugin('ZadTasmee') ? 'present' : 'missing') + ' bridge=capacitor';
   },
   openUrl: function(url){
+    url = String(url || '');
+    /* Google OAuth must use ASWebAuthenticationSession so the
+       zad://auth callback is intercepted (SFSafariViewController /
+       Capacitor Browser cannot reliably return custom schemes). */
+    if(url.indexOf('/auth/google/start') !== -1){
+      nativePlugin('openAuth', {url:url}).catch(function(){
+        call('Browser','open',{url:url}).catch(function(){ window.open(url,'_blank'); });
+      });
+      return;
+    }
+    /* WhatsApp / tel / mailto must leave the app (Android parity). */
+    if(url.indexOf('wa.me/') !== -1 || /^(whatsapp:|tel:|mailto:)/.test(url)){
+      nativePlugin('openExternal', {url:url}).catch(function(){ window.open(url,'_blank'); });
+      return;
+    }
     call('Browser','open',{url:url}).catch(function(){ window.open(url,'_blank'); });
   },
   getLocation: function(){
@@ -201,17 +330,23 @@ window.ZadNative = {
     call('Haptics','vibrate',{duration:ms||50}).catch(function(){
       if(navigator.vibrate) navigator.vibrate(ms||50); });
   },
-  keepScreenOn: function(on){ /* iOS: no public API via Capacitor core; no-op.
-    The native ZadTasmee plugin / a keep-awake plugin can implement this. */ },
+  keepScreenOn: function(on){
+    nativePlugin('keepScreenOn', {on:!!on}).catch(function(){});
+  },
   copyText: function(text){
     call('Clipboard','write',{string:String(text||'')}).catch(function(){
       if(navigator.clipboard) navigator.clipboard.writeText(String(text||'')); });
   },
   saveFile: function(name, mime, base64){
-    call('Filesystem','writeFile',{path:name, data:base64, directory:'DOCUMENTS'})
-      .then(function(){ fire('onZadFileSaved', true, name);
-        return call('Share','share',{title:name,
-          url:'file:///var/mobile/Documents/'+name}).catch(function(){}); })
+    var safe = String(name || 'zad-file').replace(/[\\/:*?"<>|]/g, '_');
+    if(!safe.trim()) safe = 'zad-file';
+    call('Filesystem','writeFile',{path:safe, data:base64, directory:'DOCUMENTS'})
+      .then(function(res){
+        fire('onZadFileSaved', true, safe);
+        /* Offer the real file URI via the share sheet (Save to Files). */
+        var uri = res && res.uri;
+        if(uri) return call('Share','share',{title:safe, url:uri}).catch(function(){});
+      })
       .catch(function(){ fire('onZadFileSaved', false, ''); });
   },
   shareText: function(text){
@@ -224,29 +359,33 @@ window.ZadNative = {
   nextPlayback: nextPlayback,
   prevPlayback: prevPlayback,
   stopPlayback: stopPlayback,
-  getPlaybackState: playbackState,
+  getPlaybackState: function(){ return playbackState(); },
   scheduleReminders: scheduleReminders,
   testNotification: function(t,b){ testNotification(t,b,1500); },
   testNotificationInMinute: function(t,b){ testNotification(t,b,60000); },
   translate: translate,
   setWidgetConfig: function(json){
-    /* iOS WidgetKit extension reads this from the App Group; storing it
-       here keeps the contract until the widget target is added. */
+    /* Stored in the App Group for the WidgetKit extension (not yet
+       built — Android widgets have no iOS counterpart yet). */
     try{ localStorage.setItem('zad-widget-config', json); }catch(e){}
-    call('ZadTasmee','setWidgetConfig',{config:json}).catch(function(){});
+    nativePlugin('setWidgetConfig', {config:json}).catch(function(){});
   },
   requestPinWidget: function(){ return false; },     /* iOS: user adds widgets manually */
   requestPinWidget4x2: function(){ return false; },
   notificationStatus: function(){
+    /* iOS has no exact-alarm permission or battery exemption:
+       local notifications fire on time by system design. */
     return JSON.stringify({notif:notifGranted, exact:true, battery:true});
   },
-  openNotificationSettings: function(){ call('App','openSettings').catch(function(){}); },
-  openBatterySettings: function(){ call('App','openSettings').catch(function(){}); },
-  openExactAlarmSettings: function(){ call('App','openSettings').catch(function(){}); },
+  openNotificationSettings: openAppSettings,
+  openBatterySettings: openAppSettings,
+  openExactAlarmSettings: openAppSettings,
   requestNotifications: function(){
     call('LocalNotifications','requestPermissions').then(function(r){
       notifGranted = r && r.display === 'granted';
-      fire('onNotifPermResult', notifGranted, true);
+      /* rationale=false when denied: iOS will not prompt again,
+         so the UI sends the user to Settings (Android parity). */
+      fire('onNotifPermResult', notifGranted, notifGranted);
     }).catch(function(){ fire('onNotifPermResult', false, false); });
   }
 };
@@ -259,6 +398,9 @@ if(tasmee){
     tasmee.addListener('final', function(e){ fire('onZadTasmeeFinal', e.text||''); });
     tasmee.addListener('event', function(e){ fire('onZadTasmeeEvent', e.name||'', e.detail||''); });
     tasmee.addListener('error', function(e){ fire('onZadTasmeeError', e.code||'unavailable'); });
+    tasmee.addListener('authCallback', function(e){
+      if(e && e.url) fireWhenReady('onAuthDeepLink', e.url);
+    });
   }
   window.ZadTasmee = {
     start: function(mode){ tasmee.start({mode:mode||'tasmee3'}).catch(function(e){
@@ -267,7 +409,7 @@ if(tasmee){
     diagnostics: function(){ return 'engine=sherpa-quran-asr-tiny platform=ios plugin=present'; }
   };
 } else {
-  /* Plugin not compiled in yet: report honestly instead of faking. */
+  /* Plugin not compiled in: report honestly instead of faking. */
   window.ZadTasmee = {
     start: function(){ setTimeout(function(){ fire('onZadTasmeeError','unavailable'); }, 50); },
     stop: function(){},
@@ -280,16 +422,32 @@ var App = plugin('App');
 if(App){
   if(App.addListener){
     App.addListener('appUrlOpen', function(e){
-      if(e && e.url) fire('onAuthDeepLink', e.url);
+      if(e && e.url) fireWhenReady('onAuthDeepLink', e.url);
     });
-    App.addListener('resume', function(){ fire('onAppResume'); refreshNotifStatus(); });
+    App.addListener('resume', function(){
+      fire('onAppResume');
+      refreshNotifStatus();
+      /* Roll the 60-notification window forward (Android re-arms on
+         resume/boot/fire; iOS pending notifications survive reboot,
+         so resume + cold start below is the equivalent). */
+      try{
+        var cfg = localStorage.getItem('zad-reminders-config');
+        if(cfg) scheduleReminders(cfg);
+      }catch(e){}
+    });
+  }
+  if(App.getLaunchUrl){
+    App.getLaunchUrl().then(function(r){
+      if(r && r.url && r.url.indexOf('zad://auth') === 0)
+        fireWhenReady('onAuthDeepLink', r.url);
+    }).catch(function(){});
   }
 }
 var LN = plugin('LocalNotifications');
 if(LN && LN.addListener){
   LN.addListener('localNotificationActionPerformed', function(e){
     var route = e && e.notification && e.notification.extra && e.notification.extra.route;
-    if(route) fire('onZadOpenRoute', route);
+    if(route) fireWhenReady('onZadOpenRoute', route);
   });
 }
 })();

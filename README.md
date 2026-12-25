@@ -24,11 +24,27 @@ Unsigned builds run in the simulator only. Installing on a real iPhone
 / TestFlight / App Store needs an Apple Developer account ($99/year),
 signing certificate + provisioning profile as GitHub secrets.
 
+## Parity audit (2026-12-25)
+
+www is 100% from the APK (62/62 files, 49 languages; donate section
+stripped like the Play build, `PLAY_BUILD=true`). All 29 `ZadNative`
++ 3 `ZadTasmee` Android bridge methods exist in `ios-bridge.js`.
+`patch-ios.mjs` now also adds the Swift plugin to the Xcode target
+Sources and the `quran_asr` model to Resources (previously copied
+but never compiled/bundled), and Google OAuth uses
+ASWebAuthenticationSession so `zad://auth` returns correctly.
+
 ## Still pending
 
-- Tasmee: Swift plugin shell + audio capture done; sherpa-onnx iOS
-  xcframework linking (`scripts/fetch-sherpa-ios.sh`) and recognizer
-  wiring, then real-device test. Reports `unavailable` honestly until then.
-- WidgetKit widget extension (Android has 2×2 / 4×2 widgets).
-- Donation phone placeholder in the app: fill or remove for App Store policy.
-- Privacy policy URL + App Store listing.
+- Tasmee recognizer: plugin + capture + segmentation done;
+  sherpa-onnx iOS xcframework linking (`scripts/fetch-sherpa-ios.sh`)
+  and `transcribe()` wiring remain, then real-device test. Reports
+  `unavailable` honestly until then. **This is the biggest gap.**
+- WidgetKit widget extension (Android has prayer/adhkar 2×2 + 4×2
+  widgets; iOS has none yet, config is stored in the App Group).
+- Animated 3 s splash (Android SplashView) vs static Capacitor splash.
+- Notifications: iOS 64-pending cap → soonest 60 scheduled, window
+  rolls on app resume; Android re-arms on fire/boot. No custom adhan
+  sound on either platform (system default).
+- Privacy policy URL + App Store listing; Apple Developer account
+  for signing/TestFlight.

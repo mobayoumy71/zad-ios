@@ -20,7 +20,11 @@ if (!existsSync(plistPath)) {
 let plist = readFileSync(plistPath, 'utf8');
 function ensure(key, xml) {
   if (!plist.includes(`<key>${key}</key>`)) {
-    plist = plist.replace('</dict>', `\t<key>${key}</key>\n${xml}\n</dict>`);
+    /* Insert into the ROOT dict (before the final </dict></plist>),
+       not the first nested </dict> — re-runs used to bury new keys
+       inside CFBundleURLTypes. */
+    plist = plist.replace(/<\/dict>\s*<\/plist>\s*$/,
+      `\t<key>${key}</key>\n${xml}\n</dict>\n</plist>\n`);
   }
 }
 ensure('NSMicrophoneUsageDescription',
@@ -29,6 +33,8 @@ ensure('NSLocationWhenInUseUsageDescription',
   '\t<string>يستخدم زاد موقعك لحساب مواقيت الصلاة واتجاه القبلة على جهازك.</string>');
 ensure('UIBackgroundModes',
   '\t<array>\n\t\t<string>audio</string>\n\t</array>');
+ensure('UIFileSharingEnabled', '\t<true/>');
+ensure('LSSupportsOpeningDocumentsInPlace', '\t<true/>');
 ensure('CFBundleURLTypes',
   '\t<array>\n\t\t<dict>\n\t\t\t<key>CFBundleURLName</key>\n\t\t\t<string>com.movant.zad</string>\n\t\t\t<key>CFBundleURLSchemes</key>\n\t\t\t<array>\n\t\t\t\t<string>zad</string>\n\t\t\t</array>\n\t\t</dict>\n\t</array>');
 writeFileSync(plistPath, plist);
@@ -62,3 +68,46 @@ try {
     console.log('patch-ios: app icon generated');
   }
 } catch (e) { console.log('patch-ios: icon step skipped', e.message); }
+
+/* Add ZadTasmeePlugin.swift to the App target Sources and the
+   quran_asr model folder to Resources. Without this the plugin is
+   copied to disk but never compiled (Capacitor cannot see it) and
+   the ASR model never reaches the app bundle. Idempotent. */
+try {
+  const pbxPath = join(root, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj');
+  if (existsSync(pbxPath)) {
+    let pbx = readFileSync(pbxPath, 'utf8');
+    const addOnce = (marker, insertAfter, line) => {
+      if (!pbx.includes(marker) && pbx.includes(insertAfter))
+        pbx = pbx.replace(insertAfter, insertAfter + '\n' + line);
+    };
+    // ZadTasmeePlugin.swift (Sources)
+    addOnce('ZadTasmeePlugin.swift in Sources',
+      '/* Begin PBXBuildFile section */',
+      '\t\tZA0D00012C00000000000001 /* ZadTasmeePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = ZA0D00022C00000000000002 /* ZadTasmeePlugin.swift */; };');
+    addOnce('ZA0D00022C00000000000002 /* ZadTasmeePlugin.swift */ = {isa = PBXFileReference',
+      '/* Begin PBXFileReference section */',
+      '\t\tZA0D00022C00000000000002 /* ZadTasmeePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZadTasmeePlugin/ZadTasmeePlugin.swift; sourceTree = "<group>"; };');
+    addOnce('ZA0D00012C00000000000001 /* ZadTasmeePlugin.swift in Sources */,',
+      '504EC3081FED79650016851F /* AppDelegate.swift in Sources */,',
+      '\t\t\t\tZA0D00012C00000000000001 /* ZadTasmeePlugin.swift in Sources */,');
+    addOnce('ZA0D00022C00000000000002 /* ZadTasmeePlugin.swift */,',
+      '504EC3071FED79650016851F /* AppDelegate.swift */,',
+      '\t\t\t\tZA0D00022C00000000000002 /* ZadTasmeePlugin.swift */,');
+    // quran_asr folder (Resources)
+    addOnce('quran_asr in Resources',
+      '/* Begin PBXBuildFile section */',
+      '\t\tZA0D00032C00000000000003 /* quran_asr in Resources */ = {isa = PBXBuildFile; fileRef = ZA0D00042C00000000000004 /* quran_asr */; };');
+    addOnce('ZA0D00042C00000000000004 /* quran_asr */ = {isa = PBXFileReference',
+      '/* Begin PBXFileReference section */',
+      '\t\tZA0D00042C00000000000004 /* quran_asr */ = {isa = PBXFileReference; lastKnownFileType = folder; path = quran_asr; sourceTree = "<group>"; };');
+    addOnce('ZA0D00032C00000000000003 /* quran_asr in Resources */,',
+      '50B271D11FEDC1A000F3C39B /* public in Resources */,',
+      '\t\t\t\tZA0D00032C00000000000003 /* quran_asr in Resources */,');
+    addOnce('ZA0D00042C00000000000004 /* quran_asr */,',
+      '50B271D01FEDC1A000F3C39B /* public */,',
+      '\t\t\t\tZA0D00042C00000000000004 /* quran_asr */,');
+    writeFileSync(pbxPath, pbx);
+    console.log('patch-ios: ZadTasmeePlugin + quran_asr added to Xcode target');
+  }
+} catch (e) { console.log('patch-ios: pbxproj step failed', e.message); }
