@@ -67,6 +67,14 @@ try {
     execFileSync('sips', ['-z', '1024', '1024', iconSrc, '--out', iconDst]);
     console.log('patch-ios: app icon generated');
   }
+  /* Splash images are binary and not committed; generate from icon. */
+  const splashDir = join(appDir, 'Assets.xcassets', 'Splash.imageset');
+  if (existsSync(iconSrc) && existsSync(splashDir)) {
+    for (const name of ['splash-2732x2732.png', 'splash-2732x2732-1.png', 'splash-2732x2732-2.png']) {
+      execFileSync('sips', ['-z', '2732', '2732', iconSrc, '--out', join(splashDir, name)]);
+    }
+    console.log('patch-ios: splash images generated');
+  }
 } catch (e) { console.log('patch-ios: icon step skipped', e.message); }
 
 /* Add ZadTasmeePlugin.swift to the App target Sources and the
@@ -130,11 +138,19 @@ try {
     addOnce('ZA0D00062C00000000000006 /* sherpa-onnx.xcframework */ = {isa = PBXFileReference',
       '/* Begin PBXFileReference section */',
       '\t\tZA0D00062C00000000000006 /* sherpa-onnx.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = "sherpa-onnx.xcframework"; path = Frameworks/sherpa-onnx.xcframework; sourceTree = "<group>"; };');
+    /* Frameworks phase + group anchors: CocoaPods template has
+       Pods_App.framework; the committed SPM template has CapApp-SPM. */
+    const fwAnchor = pbx.includes('Pods_App.framework in Frameworks')
+      ? 'A084ECDBA7D38E1E42DFC39D /* Pods_App.framework in Frameworks */,'
+      : '4D22ABE92AF431CB00220026 /* CapApp-SPM in Frameworks */,';
     addOnce('ZA0D00052C00000000000005 /* sherpa-onnx.xcframework in Frameworks */,',
-      'A084ECDBA7D38E1E42DFC39D /* Pods_App.framework in Frameworks */,',
+      fwAnchor,
       '\t\t\t\tZA0D00052C00000000000005 /* sherpa-onnx.xcframework in Frameworks */,');
+    const grpAnchor = pbx.includes('AF277DCFFFF123FFC6DF26C7 /* Pods_App.framework */,')
+      ? 'AF277DCFFFF123FFC6DF26C7 /* Pods_App.framework */,'
+      : '504EC3041FED79650016851F /* App.app */,';
     addOnce('ZA0D00062C00000000000006 /* sherpa-onnx.xcframework */,',
-      'AF277DCFFFF123FFC6DF26C7 /* Pods_App.framework */,',
+      grpAnchor,
       '\t\t\t\tZA0D00062C00000000000006 /* sherpa-onnx.xcframework */,');
     // SherpaOnnx.swift (official API wrapper, copied with the plugin)
     if (existsSync(join(appDir, 'ZadTasmeePlugin', 'SherpaOnnx.swift'))) {
