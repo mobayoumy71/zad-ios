@@ -10,18 +10,39 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const WORKER = 'https://zad-speech.mobayoumy71.workers.dev';
 
-const rel = await (await fetch('https://api.github.com/repos/mobayoumy71/zad-app/releases/latest', {
-  headers: { 'User-Agent': 'zad-ios-build', Accept: 'application/vnd.github+json' },
-})).json();
-const asset = (rel.assets || []).find(a => a.name.endsWith('.apk'));
-if (!asset) throw new Error('No APK asset in latest zad-app release: ' + JSON.stringify(rel).slice(0, 300));
-console.log('Downloading', asset.name, asset.size, 'bytes from release', rel.tag_name);
+/* Resolve APK URL. Prefer the API, but unauthenticated GitHub API
+   rate limits on shared runners make it flaky — fall back to the
+   stable latest-release download URL (asset name Zad.apk). */
+let apkUrl = 'https://github.com/mobayoumy71/zad-app/releases/latest/download/Zad.apk';
+try {
+  const headers = { 'User-Agent': 'zad-ios-build', Accept: 'application/vnd.github+json' };
+  if (process.env.GITHUB_TOKEN) headers.Authorization = 'Bearer ' + process.env.GITHUB_TOKEN;
+  const rel = await (await fetch('https://api.github.com/repos/mobayoumy71/zad-app/releases/latest', { headers })).json();
+  const asset = (rel.assets || []).find(a => a.name.endsWith('.apk'));
+  if (asset) { apkUrl = asset.browser_download_url; console.log('APK from release', rel.tag_name, asset.name, asset.size); }
+  else console.log('::warning::GitHub API gave no APK asset, using direct latest URL:', JSON.stringify(rel).slice(0, 200));
+} catch (e) {
+  console.log('::warning::GitHub API failed, using direct latest URL:', e.message);
+}
 
 const tmp = join(root, '.zad-assets');
 rmSync(tmp, { recursive: true, force: true });
 mkdirSync(tmp, { recursive: true });
 const apk = join(tmp, 'zad.apk');
-const buf = Buffer.from(await (await fetch(asset.browser_download_url)).arrayBuffer());
+let buf = null;
+for (let attempt = 1; attempt <= 3 && !buf; attempt++) {
+  try {
+    const res = await fetch(apkUrl);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length < 1000000) throw new Error('APK too small: ' + buf.length);
+  } catch (e) {
+    console.log(`APK download attempt ${attempt} failed: ${e.message}`);
+    if (attempt === 3) throw e;
+    await new Promise(r => setTimeout(r, attempt * 5000));
+  }
+}
+console.log('Downloaded APK', buf.length, 'bytes');
 writeFileSync(apk, buf);
 execFileSync('unzip', ['-o', '-q', apk, 'assets/*', '-d', tmp]);
 
