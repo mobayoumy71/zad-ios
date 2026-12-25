@@ -1,0 +1,11 @@
+node_modules/
+www/
+.zad-assets/
+ios/App/Pods/
+ios/App/Frameworks/
+ios/App/App/quran_asr/
+ios/App/App/public/
+*.xcuserstate
+xcuserdata/
+DerivedData/
+.DS_Store

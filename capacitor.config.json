@@ -1,0 +1,1 @@
+{"appId":"com.movant.zad","appName":"زاد Zad","ios":{"contentInset":"always","limitsNavigationsToAppBoundDomains":false},"plugins":{"LocalNotifications":{"presentationOptions":["badge","sound","alert"]},"SplashScreen":{"backgroundColor":"#0b1512","launchShowDuration":1200,"showSpinner":false}},"webDir":"www"}
