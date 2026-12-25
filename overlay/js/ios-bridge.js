@@ -24,6 +24,45 @@ function fireWhenReady(fn){
   })();
 }
 
+
+/* ---------- Launch animation (Android SplashView parity, 3s) ----------
+   Letter fades in on black, yellow dot drops bouncing, then the
+   backdrop fades revealing Home. Tap to skip; hard removal at 3s
+   so it can never block the app. */
+(function(){
+  try{
+    var style = document.createElement('style');
+    style.textContent =
+      '#zad-splash{position:fixed;inset:0;background:#000;z-index:99999;' +
+      'display:flex;align-items:center;justify-content:center;' +
+      'transition:opacity .7s ease}' +
+      '#zad-splash .box{position:relative;width:min(62vw,320px);aspect-ratio:1}' +
+      '#zad-splash img{position:absolute;inset:0;width:100%;height:100%}' +
+      '#zad-splash .letter{animation:zadFade 1s ease both}' +
+      '#zad-splash .dot{animation:zadDrop 1.1s cubic-bezier(.28,.84,.42,1) .55s both;' +
+      'filter:sepia(1) saturate(6) hue-rotate(2deg) brightness(1.15)}' +
+      '@keyframes zadFade{from{opacity:0;transform:scale(.94)}to{opacity:1;transform:scale(1)}}' +
+      '@keyframes zadDrop{0%{opacity:0;transform:translateY(-46%)}55%{opacity:1;transform:translateY(0)}' +
+      '72%{transform:translateY(-7%)}88%{transform:translateY(0)}94%{transform:translateY(-2.5%)}100%{opacity:1;transform:translateY(0)}}';
+    document.head.appendChild(style);
+    var el = document.createElement('div');
+    el.id = 'zad-splash';
+    el.innerHTML = '<div class="box"><img class="letter" src="splash_letter.png" alt="">' +
+                   '<img class="dot" src="splash_dot.png" alt=""></div>';
+    var done = false;
+    var remove = function(){
+      if(done) return; done = true;
+      el.style.opacity = '0';
+      setTimeout(function(){ if(el.parentNode) el.parentNode.removeChild(el); }, 750);
+    };
+    el.addEventListener('click', remove);
+    var mount = function(){ document.body.appendChild(el); setTimeout(remove, 2300); };
+    if(document.body) mount();
+    else document.addEventListener('DOMContentLoaded', mount);
+    setTimeout(remove, 3000);
+  }catch(e){}
+})();
+
 /* ---------- Audio queue (listening / mushaf playback) ---------- */
 var audio = null, queue = null, qIndex = 0, ayahLeft = 1, rangeLeft = 1, pauseTimer = null;
 function playbackState(event){
@@ -81,7 +120,7 @@ function playCurrent(){
     }catch(e){}
   }
   emitState(); /* optimistic: UI shows pause while buffering, like Android */
-  audio.play().then(function(){ emitState(); }).catch(function(){ emitState(); });
+  var pr = audio.play(); if(pr && pr.then) pr.then(function(){ emitState(); }).catch(function(){ emitState(); });
 }
 function playQueue(json){
   try{ queue = JSON.parse(json); }catch(e){ return; }
@@ -95,7 +134,7 @@ function pausePlayback(){
   if(audio) audio.pause();
   emitState();
 }
-function resumePlayback(){ if(queue && audio) audio.play().catch(function(){}); emitState(); }
+function resumePlayback(){ if(queue && audio){ var pr = audio.play(); if(pr && pr.catch) pr.catch(function(){}); } emitState(); }
 function nextPlayback(){ if(queue && qIndex < queue.items.length-1){ qIndex++; ayahLeft = queue.repeatAyah||1; playCurrent(); } }
 function prevPlayback(){ if(queue && qIndex > 0){ qIndex--; ayahLeft = queue.repeatAyah||1; playCurrent(); } }
 function stopPlayback(){

@@ -3,6 +3,7 @@ import AVFoundation
 import AuthenticationServices
 import Capacitor
 import UIKit
+import WidgetKit
 
 /**
  ZadTasmee — iOS counterpart of Android ZadTasmeeBridge.java, plus the
@@ -16,11 +17,10 @@ import UIKit
  with the same segmentation rules as Android (silence end, 12 s cap
  tasmee3 / 25 s find, no-speech after 12 s, rms/beginning events).
 
- STATUS: everything except the sherpa-onnx recognizer call is
- implemented. `transcribe(samples:)` must be wired once the
- sherpa-onnx iOS xcframework is added to the Xcode project
- (scripts/fetch-sherpa-ios.sh). Until then start() reports
- `unavailable` honestly instead of faking.
+ Sherpa-onnx v2.0.4 static xcframework + official SherpaOnnx.swift
+ API wrapper are fetched in CI (scripts/fetch-sherpa-ios.sh) and
+ linked by scripts/patch-ios.mjs. If the model files are missing
+ from the bundle, start() reports `unavailable` honestly.
  */
 @objc(ZadTasmeePlugin)
 public class ZadTasmeePlugin: CAPPlugin, CAPBridgedPlugin,
@@ -48,7 +48,8 @@ public class ZadTasmeePlugin: CAPPlugin, CAPBridgedPlugin,
     private var lastRmsEvent = Date.distantPast
     private var lastPartialText = ""
     private let decodeQueue = DispatchQueue(label: "zad.tasmee.decode")
-    private var recognizerReady = false // set true after sherpa wiring
+    private var recognizer: SherpaOnnxOfflineRecognizer?
+    private var recognizerReady: Bool { recognizer != nil }
     private var authSession: ASWebAuthenticationSession?
 
     // MARK: - Tasmee JS interface
@@ -63,6 +64,7 @@ public class ZadTasmeePlugin: CAPPlugin, CAPBridgedPlugin,
                 call.reject("permission")
                 return
             }
+            self.ensureRecognizer()
             if !self.recognizerReady {
                 self.notifyListeners("event", data: ["name": "starting", "detail": "sherpa"])
                 self.notifyListeners("error", data: ["code": "unavailable"])
@@ -88,6 +90,7 @@ public class ZadTasmeePlugin: CAPPlugin, CAPBridgedPlugin,
         if let config = call.getString("config"),
            let defaults = UserDefaults(suiteName: "group.com.movant.zad") {
             defaults.set(config, forKey: "zad-widget-config")
+            WidgetCenter.shared.reloadAllTimelines()
         }
         call.resolve()
     }
@@ -177,7 +180,7 @@ public class ZadTasmeePlugin: CAPPlugin, CAPBridgedPlugin,
                                    interleaved: false)!
         input.installTap(onBus: 0, bufferSize: 1600, format: format) {
             [weak self] buffer, _ in
-            guard let self = self, let ch = buffer.floatChannelData?[0] else { return }
+            guard let self = self, self.running, let ch = buffer.floatChannelData?[0] else { return }
             let n = Int(buffer.frameLength)
             let samples = Array(UnsafeBufferPointer(start: ch, count: n))
             self.segment.append(contentsOf: samples)
@@ -226,10 +229,12 @@ public class ZadTasmeePlugin: CAPPlugin, CAPBridgedPlugin,
         }
         engine.prepare()
         do {
-            try engine.start()
             running = true
+            try engine.start()
             notifyListeners("event", data: ["name": "ready", "detail": "sherpa"])
         } catch {
+            running = false
+            engine.inputNode.removeTap(onBus: 0)
             notifyListeners("error", data: ["code": "unavailable"])
         }
     }
@@ -274,13 +279,31 @@ public class ZadTasmeePlugin: CAPPlugin, CAPBridgedPlugin,
         }
     }
 
-    /// TODO(sherpa): create OfflineRecognizer from bundle quran_asr/
-    /// model.int8.onnx + tokens.txt (Zipformer CTC, 16 kHz,
-    /// featureDim 80, greedy_search — same config as Android
-    /// SherpaQuranRunner.java), acceptWaveform(samples), decode,
-    /// return result text with the CTC word-piece marker replaced
-    /// by spaces. Set recognizerReady = true once wired.
+    /// Same config as Android SherpaQuranRunner.java: Zipformer CTC,
+    /// model.int8.onnx + tokens.txt from bundle quran_asr/, 16 kHz,
+    /// featureDim 80, greedy_search, 2 threads, cpu provider.
+    private func ensureRecognizer() {
+        if recognizer != nil { return }
+        guard let dir = Bundle.main.path(forResource: "quran_asr", ofType: nil)
+        else { return }
+        let model = dir + "/model.int8.onnx"
+        let tokens = dir + "/tokens.txt"
+        guard FileManager.default.fileExists(atPath: model),
+              FileManager.default.fileExists(atPath: tokens) else { return }
+        let modelConfig = sherpaOnnxOfflineModelConfig(
+            tokens: tokens, numThreads: 2, provider: "cpu", debug: 0,
+            zipformerCtc: sherpaOnnxOfflineZipformerCtcModelConfig(model: model))
+        var config = sherpaOnnxOfflineRecognizerConfig(
+            featConfig: sherpaOnnxFeatureConfig(sampleRate: 16000, featureDim: 80),
+            modelConfig: modelConfig, decodingMethod: "greedy_search")
+        recognizer = SherpaOnnxOfflineRecognizer(config: &config)
+    }
+
     private func transcribe(samples: [Float]) -> String {
-        return ""
+        guard let recognizer = recognizer, !samples.isEmpty else { return "" }
+        let result = recognizer.decode(samples: samples, sampleRate: 16000)
+        // CTC word-piece marker -> space, collapse whitespace (Android parity).
+        let spaced = result.text.replacingOccurrences(of: "\u{2581}", with: " ")
+        return spaced.split(separator: " ").joined(separator: " ")
     }
 }

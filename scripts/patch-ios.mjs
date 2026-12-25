@@ -111,3 +111,65 @@ try {
     console.log('patch-ios: ZadTasmeePlugin + quran_asr added to Xcode target');
   }
 } catch (e) { console.log('patch-ios: pbxproj step failed', e.message); }
+
+/* Link sherpa-onnx static xcframework + compile official Swift API
+   wrapper (fetched by scripts/fetch-sherpa-ios.sh). Static: link
+   only, no Embed & Sign — keeps AltStore sideload signing simple. */
+try {
+  const pbxPath = join(root, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj');
+  const fwDir = join(root, 'ios', 'App', 'Frameworks', 'sherpa-onnx.xcframework');
+  if (existsSync(pbxPath) && existsSync(fwDir)) {
+    let pbx = readFileSync(pbxPath, 'utf8');
+    const addOnce = (marker, insertAfter, line) => {
+      if (!pbx.includes(marker) && pbx.includes(insertAfter))
+        pbx = pbx.replace(insertAfter, insertAfter + '\n' + line);
+    };
+    addOnce('sherpa-onnx.xcframework in Frameworks',
+      '/* Begin PBXBuildFile section */',
+      '\t\tZA0D00052C00000000000005 /* sherpa-onnx.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = ZA0D00062C00000000000006 /* sherpa-onnx.xcframework */; };');
+    addOnce('ZA0D00062C00000000000006 /* sherpa-onnx.xcframework */ = {isa = PBXFileReference',
+      '/* Begin PBXFileReference section */',
+      '\t\tZA0D00062C00000000000006 /* sherpa-onnx.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = "sherpa-onnx.xcframework"; path = Frameworks/sherpa-onnx.xcframework; sourceTree = "<group>"; };');
+    addOnce('ZA0D00052C00000000000005 /* sherpa-onnx.xcframework in Frameworks */,',
+      'A084ECDBA7D38E1E42DFC39D /* Pods_App.framework in Frameworks */,',
+      '\t\t\t\tZA0D00052C00000000000005 /* sherpa-onnx.xcframework in Frameworks */,');
+    addOnce('ZA0D00062C00000000000006 /* sherpa-onnx.xcframework */,',
+      'AF277DCFFFF123FFC6DF26C7 /* Pods_App.framework */,',
+      '\t\t\t\tZA0D00062C00000000000006 /* sherpa-onnx.xcframework */,');
+    // SherpaOnnx.swift (official API wrapper, copied with the plugin)
+    if (existsSync(join(appDir, 'ZadTasmeePlugin', 'SherpaOnnx.swift'))) {
+      addOnce('SherpaOnnx.swift in Sources',
+        '/* Begin PBXBuildFile section */',
+        '\t\tZA0D00072C00000000000007 /* SherpaOnnx.swift in Sources */ = {isa = PBXBuildFile; fileRef = ZA0D00082C00000000000008 /* SherpaOnnx.swift */; };');
+      addOnce('ZA0D00082C00000000000008 /* SherpaOnnx.swift */ = {isa = PBXFileReference',
+        '/* Begin PBXFileReference section */',
+        '\t\tZA0D00082C00000000000008 /* SherpaOnnx.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZadTasmeePlugin/SherpaOnnx.swift; sourceTree = "<group>"; };');
+      addOnce('ZA0D00072C00000000000007 /* SherpaOnnx.swift in Sources */,',
+        '504EC3081FED79650016851F /* AppDelegate.swift in Sources */,',
+        '\t\t\t\tZA0D00072C00000000000007 /* SherpaOnnx.swift in Sources */,');
+      addOnce('ZA0D00082C00000000000008 /* SherpaOnnx.swift */,',
+        '504EC3071FED79650016851F /* AppDelegate.swift */,',
+        '\t\t\t\tZA0D00082C00000000000008 /* SherpaOnnx.swift */,');
+    }
+    // Framework search path + C++ stdlib for the static sherpa lib,
+    // in the App target Debug+Release configs (they carry the bundle id).
+    if (!pbx.includes('FRAMEWORK_SEARCH_PATHS')) {
+      pbx = pbx.replaceAll('PRODUCT_BUNDLE_IDENTIFIER = com.movant.zad;',
+        'FRAMEWORK_SEARCH_PATHS = "$(inherited) $(PROJECT_DIR)/Frameworks";\n\t\t\t\tOTHER_LDFLAGS = "$(inherited) -lc++";\n\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.movant.zad;');
+    }
+    writeFileSync(pbxPath, pbx);
+    console.log('patch-ios: sherpa-onnx xcframework linked');
+  } else {
+    console.log('patch-ios: WARNING sherpa xcframework missing — run scripts/fetch-sherpa-ios.sh (tasmee will report unavailable)');
+  }
+} catch (e) { console.log('patch-ios: sherpa step failed', e.message); }
+
+/* WidgetKit extension — gated: App Group entitlement breaks free
+   AltStore sideload signing, so enable only for Apple Developer /
+   TestFlight builds with ZAD_WIDGET=1. */
+if (process.env.ZAD_WIDGET === '1') {
+  try {
+    const { execFileSync } = await import('node:child_process');
+    execFileSync('node', [join(root, 'scripts', 'add-widget.mjs')], { stdio: 'inherit' });
+  } catch (e) { console.log('patch-ios: widget step failed', e.message); }
+}

@@ -1,16 +1,36 @@
 #!/usr/bin/env bash
-# Fetch sherpa-onnx iOS xcframeworks (run on macOS / CI macos runner).
-# Source: k2-fsa/sherpa-onnx GitHub releases. Pin/verify the version and
-# checksum before a store release; do not trust a moving "latest" blindly.
+# Fetch sherpa-onnx iOS static xcframework + official Swift API wrapper.
+# Pinned to v2.0.4 — the same version Android ships
+# (app/libs/sherpa-onnx-2.0.4-classes.jar). Verified 2026-12-25:
+#   releases/download/xcframework/sherpa-onnx-v2.0.4-ios-static.xcframework.zip
+#   contains sherpa-onnx.xcframework (ios-arm64 + ios-arm64_x86_64-simulator,
+#   SherpaOnnxC.framework, MinimumOSVersion 13.0).
+# Static linking: no Embed & Sign needed, which also keeps AltStore
+# sideload signing simple. Run before `cap sync ios` so patch-ios.mjs
+# can link the xcframework and compile SherpaOnnx.swift.
 set -euo pipefail
-VERSION="${SHERPA_VERSION:-1.12.0}"
+VERSION="${SHERPA_VERSION:-2.0.4}"
 DEST="ios/App/Frameworks"
 mkdir -p "$DEST"
-URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/v${VERSION}/sherpa-onnx-v${VERSION}-ios.tar.bz2"
-echo "Downloading $URL"
-curl -fL "$URL" -o /tmp/sherpa-ios.tar.bz2
-tar -xjf /tmp/sherpa-ios.tar.bz2 -C "$DEST"
-find "$DEST" -maxdepth 3 -name '*.xcframework' -print
-echo "Now add the xcframeworks to the App target in Xcode (Frameworks, Libraries,"
-echo "and Embedded Content -> Embed & Sign), then wire transcribe() in"
-echo "ios-plugin/ZadTasmeePlugin/ZadTasmeePlugin.swift and set recognizerReady."
+if [ ! -d "$DEST/sherpa-onnx.xcframework" ]; then
+  URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/xcframework/sherpa-onnx-v${VERSION}-ios-static.xcframework.zip"
+  echo "Downloading $URL"
+  curl -fL "$URL" -o /tmp/sherpa-ios.zip
+  unzip -o -q /tmp/sherpa-ios.zip -d "$DEST"
+fi
+find "$DEST" -maxdepth 2 -name '*.xcframework' -print
+
+# Official Swift API wrapper (same tag). It guards `import SherpaOnnxC`
+# behind SWIFT_PACKAGE; we link the xcframework directly, so unguard it.
+SWIFT_DST="ios-plugin/ZadTasmeePlugin/SherpaOnnx.swift"
+curl -fL "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v${VERSION}/swift-api-examples/SherpaOnnx.swift" -o "$SWIFT_DST"
+python3 - "$SWIFT_DST" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+t = t.replace("#if SWIFT_PACKAGE\n\nimport SherpaOnnxC\n\n#endif", "import SherpaOnnxC")
+p.write_text(t)
+assert "import SherpaOnnxC" in p.read_text()
+print("SherpaOnnx.swift ready:", p.stat().st_size, "bytes")
+PY
+echo "fetch-sherpa-ios: done"
