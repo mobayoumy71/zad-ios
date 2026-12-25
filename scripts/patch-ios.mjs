@@ -81,15 +81,16 @@ try {
    quran_asr model folder to Resources. Without this the plugin is
    copied to disk but never compiled (Capacitor cannot see it) and
    the ASR model never reaches the app bundle. Idempotent. */
-const DIAG_NO_TASMEE = process.env.ZAD_DIAG_NO_TASMEE !== '0'; // TEMP diagnostic, revert after bisect
+const DIAG_NO_TASMEE = process.env.ZAD_DIAG_NO_TASMEE === '1';
+const DIAG_NO_SHERPA = process.env.ZAD_DIAG_NO_SHERPA !== '0'; // TEMP diagnostic, revert after bisect
 try {
   const pbxPath = join(root, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj');
   if (existsSync(pbxPath)) {
     let pbx = readFileSync(pbxPath, 'utf8');
-    if (DIAG_NO_TASMEE) {
-      pbx = pbx.split('\n').filter(l =>
-        !/ZA0D000[125678]2C/.test(l)).join('\n');
-      console.log('::warning::DIAG build without tasmee plugin/sherpa compile');
+    if (DIAG_NO_TASMEE || DIAG_NO_SHERPA) {
+      const strip = DIAG_NO_TASMEE ? /ZA0D000[125678]2C/ : /ZA0D000[5678]2C/;
+      pbx = pbx.split('\n').filter(l => !strip.test(l)).join('\n');
+      console.log('::warning::DIAG build tasmee=' + !DIAG_NO_TASMEE + ' sherpa=' + !DIAG_NO_SHERPA);
     }
     const addOnce = (marker, insertAfter, line) => {
       if (!pbx.includes(marker) && pbx.includes(insertAfter))
@@ -134,7 +135,7 @@ try {
 try {
   const pbxPath = join(root, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj');
   const fwDir = join(root, 'ios', 'App', 'Frameworks', 'sherpa-onnx.xcframework');
-  if (!DIAG_NO_TASMEE && existsSync(pbxPath) && existsSync(fwDir)) {
+  if (!DIAG_NO_TASMEE && !DIAG_NO_SHERPA && existsSync(pbxPath) && existsSync(fwDir)) {
     let pbx = readFileSync(pbxPath, 'utf8');
     const addOnce = (marker, insertAfter, line) => {
       if (!pbx.includes(marker) && pbx.includes(insertAfter))
@@ -179,7 +180,7 @@ try {
     // in the App target Debug+Release configs (they carry the bundle id).
     if (!pbx.includes('FRAMEWORK_SEARCH_PATHS')) {
       pbx = pbx.replaceAll('PRODUCT_BUNDLE_IDENTIFIER = com.movant.zad;',
-        'FRAMEWORK_SEARCH_PATHS = "$(inherited) $(PROJECT_DIR)/Frameworks";\n\t\t\t\tOTHER_LDFLAGS = "$(inherited) -lc++";\n\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.movant.zad;');
+        'FRAMEWORK_SEARCH_PATHS = "$(inherited) $(PROJECT_DIR)/Frameworks";\n\t\t\t\tOTHER_LDFLAGS = "$(inherited) -lc++";\n\t\t\t\tOTHER_SWIFT_FLAGS = "$(inherited) -DZAD_SHERPA";\n\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.movant.zad;');
     }
     writeFileSync(pbxPath, pbx);
     console.log('patch-ios: sherpa-onnx xcframework linked');

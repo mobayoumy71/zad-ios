@@ -48,8 +48,12 @@ public class ZadTasmeePlugin: CAPPlugin, CAPBridgedPlugin,
     private var lastRmsEvent = Date.distantPast
     private var lastPartialText = ""
     private let decodeQueue = DispatchQueue(label: "zad.tasmee.decode")
+#if ZAD_SHERPA
     private var recognizer: SherpaOnnxOfflineRecognizer?
     private var recognizerReady: Bool { recognizer != nil }
+#else
+    private var recognizerReady: Bool { false }
+#endif
     private var authSession: ASWebAuthenticationSession?
 
     // MARK: - Tasmee JS interface
@@ -283,6 +287,7 @@ public class ZadTasmeePlugin: CAPPlugin, CAPBridgedPlugin,
     /// model.int8.onnx + tokens.txt from bundle quran_asr/, 16 kHz,
     /// featureDim 80, greedy_search, 2 threads, cpu provider.
     private func ensureRecognizer() {
+#if ZAD_SHERPA
         if recognizer != nil { return }
         guard let dir = Bundle.main.path(forResource: "quran_asr", ofType: nil)
         else { return }
@@ -297,13 +302,18 @@ public class ZadTasmeePlugin: CAPPlugin, CAPBridgedPlugin,
             featConfig: sherpaOnnxFeatureConfig(sampleRate: 16000, featureDim: 80),
             modelConfig: modelConfig, decodingMethod: "greedy_search")
         recognizer = SherpaOnnxOfflineRecognizer(config: &config)
+#endif
     }
 
     private func transcribe(samples: [Float]) -> String {
+#if ZAD_SHERPA
         guard let recognizer = recognizer, !samples.isEmpty else { return "" }
         let result = recognizer.decode(samples: samples, sampleRate: 16000)
         // CTC word-piece marker -> space, collapse whitespace (Android parity).
         let spaced = result.text.replacingOccurrences(of: "\u{2581}", with: " ")
         return spaced.split(separator: " ").joined(separator: " ")
+#else
+        return ""
+#endif
     }
 }
